@@ -246,8 +246,8 @@ export function analyze(log) {
   const events = [];
   const ev = (i, label, kind = 'max', detail = '') => { if (i >= 0 && i < n) events.push({ i, t: t[i], label, kind, detail }); };
   ev(engStart, 'Engine start', 'phase');
-  ev(takeoff, 'Takeoff', 'phase');
-  ev(landing, 'Landing', 'phase');
+  if (takeoff > 6) ev(takeoff, 'Takeoff', 'phase');
+  if (landing >= 0 && landing < n - 6) ev(landing, 'Landing', 'phase');
   ev(engStop, 'Engine stop', 'phase');
   const air = takeoff >= 0 ? airborne : null;
   if (fused) { const i = argExt(fused); ev(i, 'Max altitude', 'max', `${fmtNum(fused[i])} ft`); }

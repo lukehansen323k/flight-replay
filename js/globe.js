@@ -264,10 +264,14 @@ export class Globe {
     const C = this.Cesium; const A = this.app.A; const n = this.app.log.n; const t = this.app.log.t;
     const alt = this.altSeries();
     if (!this.hasPos || !alt) return;
-    const iA = A.takeoff >= 0 ? Math.max(0, A.takeoff - 12) : -1;
-    const iB = A.landing >= 0 ? Math.min(n - 1, A.landing + 12) : -1;
-    if (iA < 0) { this.calib = null; this.buildSamples(); this.buildPath(); return; }
+    // align only where the aircraft is really on the ground: before a takeoff the log
+    // contains, and after a landing it contains (a log may start or end in flight)
+    const startedOnGround = A.takeoff > 6;
+    const landed = A.landing >= 0 && A.landing < n - 6;
+    const iA = startedOnGround ? Math.max(0, A.takeoff - 12) : -1;
+    const iB = landed ? Math.min(n - 1, A.landing + 12) : -1;
     const idx = [iA, iB].filter((i) => i >= 0);
+    if (!idx.length) { this.calib = null; this.buildSamples(); this.buildPath(); this.notify('Log has no ground segment, so altitude is shown as recorded (use Altitude trim if needed).', 'calib'); return; }
     const cartos = idx.map((i) => C.Cartographic.fromDegrees(this.lon[i], this.lat[i]));
     let hs = idx.map(() => NaN);
     const token = (this.calibToken = {});
@@ -281,14 +285,17 @@ export class Globe {
     } catch (e) { console.warn('terrain sample failed', e); }
     if (token !== this.calibToken) return;
     const raw = (i) => alt[i] * FT;
-    let offA = Number.isFinite(hs[0]) ? hs[0] + GEAR_H - raw(iA) : NaN;
-    let offB = idx.length > 1 && Number.isFinite(hs[1]) ? hs[1] + GEAR_H - raw(iB) : NaN;
+    const offs = idx.map((i, k) => (Number.isFinite(hs[k]) ? hs[k] + GEAR_H - raw(i) : NaN));
+    let offA = iA >= 0 ? offs[0] : NaN;
+    let offB = iB >= 0 ? offs[offs.length - 1] : NaN;
     if (!Number.isFinite(offA)) offA = Number.isFinite(offB) ? offB : 0;
     if (!Number.isFinite(offB)) offB = offA;
-    this.calib = { iA, iB, tA: t[iA], tB: t[idx[idx.length - 1]], offA, offB, ok: Number.isFinite(hs[0]) };
+    this.calib = { iA: idx[0], iB: idx[idx.length - 1], tA: t[idx[0]], tB: t[idx[idx.length - 1]], offA, offB, ok: offs.some(Number.isFinite) };
     this.buildSamples();
     this.buildPath();
-    this.notify(`Altitude aligned to the ground: ${offA >= 0 ? '+' : ''}${fmt(offA / FT)} ft at departure, ${offB >= 0 ? '+' : ''}${fmt(offB / FT)} ft at arrival`, 'calib');
+    const sg = (v) => `${v >= 0 ? '+' : ''}${fmt(v / FT)} ft`;
+    this.notify(idx.length > 1 ? `Altitude aligned to the ground: ${sg(offA)} at departure, ${sg(offB)} at arrival.`
+      : `Altitude aligned to the ground at ${iA >= 0 ? 'departure' : 'arrival'}: ${sg(offA)}.`, 'calib');
     this.viewer.scene.requestRender();
   }
 
