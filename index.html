@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Flight Replay — flight log viewer</title>
+  <meta name="description" content="Open a Garmin G3X / G1000 flight-data CSV and explore every channel: synced charts, CHT overlays, climb comparisons and a 3D globe replay. Runs entirely in your browser.">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="vendor/uPlot.min.css">
+  <link rel="stylesheet" href="css/app.css">
+  <script src="vendor/uPlot.iife.min.js"></script>
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <input type="file" id="fileInput" accept=".csv,text/csv" hidden>
+
+  <div id="landing">
+    <div class="landing-inner">
+      <div class="brand big"><img src="assets/icon.svg" alt="" width="44" height="44"><span>Flight Replay</span></div>
+      <h1>See everything your EFIS recorded.</h1>
+      <p class="lede">Drop in a flight-data log (Garmin G3X, G1000 and similar CSV exports) to get synced charts of every channel, overlaid CHTs and EGTs, climb and speed comparisons, and a 3D globe replay of the flight with the aircraft's real attitude.</p>
+      <button class="drop" data-open-file>
+        <svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true"><path fill="currentColor" d="M12 3 7 8h3v6h4V8h3zM5 18h14v2H5z"/></svg>
+        <strong>Choose a log file</strong>
+        <span>or drag & drop a .csv anywhere on this page</span>
+      </button>
+      <p id="loadStatus" class="load-status"></p>
+      <ul class="features">
+        <li><b>Charts</b> Every recorded channel, grouped and synced: drag to zoom them all, click to move the playhead.</li>
+        <li><b>Engine</b> CHT 1–4 and EGT 1–4 overlaid, spreads, hottest cylinder, per-cylinder summary.</li>
+        <li><b>Performance</b> Auto-detected climbs, cruise and descents, compared side by side.</li>
+        <li><b>3D replay</b> Terrain, satellite or sectional imagery, aircraft model with true pitch &amp; bank, fullscreen.</li>
+      </ul>
+      <p class="privacy">Your file never leaves your computer — it's read and processed locally in this browser tab.</p>
+    </div>
+  </div>
+
+  <div id="appView" hidden>
+    <header class="topbar">
+      <div class="brand"><img src="assets/icon.svg" alt="" width="26" height="26"><span>Flight Replay</span></div>
+      <div id="flightInfo" class="flight-info"></div>
+      <div class="top-actions">
+        <button class="ghost sm" id="readoutBtn" title="Values of every channel at the playhead (R)">Readout</button>
+        <button class="primary sm" data-open-file>Open another log</button>
+      </div>
+    </header>
+    <div id="globalTransport" class="transport-wrap"></div>
+    <div class="layout">
+      <nav id="rail" class="rail" aria-label="Sections"></nav>
+      <main id="main"></main>
+    </div>
+    <aside id="readout" class="drawer" aria-label="Values at playhead"></aside>
+  </div>
+
+  <div class="drop-overlay"><div>Drop the log to open it</div></div>
+</body>
+</html>

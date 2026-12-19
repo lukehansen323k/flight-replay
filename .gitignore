@@ -1,0 +1,4 @@
+# flight logs stay local
+*.csv
+.DS_Store
+node_modules/
