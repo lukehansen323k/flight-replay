@@ -629,10 +629,10 @@ export class Globe {
       drag = { x: e.endPosition.x, y: e.endPosition.y };
       const m = this.settings.camera;
       if (m === 'chase') {
-        this.chase.az = (this.chase.az - dx * 0.35) % 360;
+        this.chase.az = (this.chase.az + dx * 0.35) % 360; // drag right → view swings right (same as Orbit)
         this.chase.el = Math.max(-15, Math.min(88, this.chase.el + dy * 0.3));
       } else if (m === 'cockpit') {
-        this.look.az = Math.max(-170, Math.min(170, this.look.az - dx * 0.25));
+        this.look.az = Math.max(-170, Math.min(170, this.look.az + dx * 0.25)); // drag right → look right
         this.look.el = Math.max(-60, Math.min(60, this.look.el + dy * 0.2));
       }
       v.scene.requestRender();
