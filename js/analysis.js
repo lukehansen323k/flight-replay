@@ -39,9 +39,11 @@ const ROLE_PATTERNS = {
   oat: /^(outside air temp|oat)$/i,
   windSpd: /^(wind speed|wndspd)$/i,
   windDir: /^(wind direction|wnddr)$/i,
-  volts: /^(volts|volts1)$/i,
-  altAmps: /^(alt amps|amps1)$/i,
-  battAmps: /^(batt amps|amps2)$/i,
+  volts: /^(volts|volts ?1|bus volts)$/i,
+  volts2: /^(volts ?2)$/i,
+  altAmps: /^(alt amps|amps ?1)$/i,
+  battAmps: /^(batt amps|amps ?2)$/i,
+  trueHdgCol: /^true heading$/i,
   flaps: /^flaps$/i,
   elevTrim: /^(elevator trim|ptrim)$/i,
   ailTrim: /^(aileron trim|rtrim)$/i,
@@ -108,7 +110,7 @@ export function analyze(log) {
   const numCols = cols.filter((c) => c.kind === 'num');
   const roles = {};
   for (const [role, re] of Object.entries(ROLE_PATTERNS)) {
-    roles[role] = numCols.find((c) => re.test(c.label) || re.test(c.short)) || null;
+    roles[role] = numCols.find((c) => c.role === role) || numCols.find((c) => !c.role && (re.test(c.label) || re.test(c.short))) || null;
   }
   const byNum = (re) => numCols.filter((c) => re.test(c.label) || re.test(c.short))
     .sort((a, b) => (+(a.label.match(/\d+/) || [0])[0]) - (+(b.label.match(/\d+/) || [0])[0]));
@@ -126,7 +128,23 @@ export function analyze(log) {
   };
 
   // ---- Altitude fusion: baro altitude (smooth, robust in manoeuvres) shifted onto GPS altitude
-  const gpsAlt = R('gpsAlt'), baroAlt = R('baroAlt');
+  let gpsAlt = R('gpsAlt');
+  const baroAlt = R('baroAlt');
+  const onGroundCol = cols.find((c) => c.kind === 'text' && (c.role === 'onGround' || /^on ground$/i.test(c.label)));
+  const gsRaw = R('gs');
+  const onGroundAt = (i) => (onGroundCol ? /^(true|1|yes)$/i.test(onGroundCol.data[i]) : gsRaw ? gsRaw[i] < 3 : false);
+  let geoid = NaN;
+  if (gpsAlt && baroAlt && roles.gpsAlt.ellipsoidal) {
+    // GPS height is above the WGS84 ellipsoid, not sea level. Estimate the geoid offset where
+    // the altimeter is most trustworthy (on the ground, set to field), else over the whole log.
+    const d = [];
+    for (let i = 0; i < n; i++) if (onGroundAt(i) && Number.isFinite(gpsAlt[i]) && Number.isFinite(baroAlt[i])) d.push(gpsAlt[i] - baroAlt[i]);
+    if (d.length < 10) for (let i = 0; i < n; i++) if (Number.isFinite(gpsAlt[i]) && Number.isFinite(baroAlt[i])) d.push(gpsAlt[i] - baroAlt[i]);
+    d.sort((a, b) => a - b);
+    geoid = d.length ? d[d.length >> 1] : NaN;
+    if (Number.isFinite(geoid) && Math.abs(geoid) < 400) gpsAlt = gpsAlt.map((v) => v - geoid);
+    else geoid = NaN;
+  }
   let fused = null, gpsGlitch = new Uint8Array(n);
   if (gpsAlt && baroAlt) {
     const diff = new Float64Array(n);
@@ -166,9 +184,13 @@ export function analyze(log) {
   const hdg = R('hdg'), mv = R('magVar'), trk = R('trk'), gs = R('gs');
   const velE = R('velE'), velN = R('velN');
   let trueHdg = null;
-  if (hdg) {
+  if (roles.trueHdgCol) trueHdg = roles.trueHdgCol.data;
+  else if (hdg) {
+    // G3X CSV logs West variation as positive (true = mag − var); the Garmin flight-log export
+    // uses West negative (true = mag + var). The column carries its sign hint.
+    const sign = roles.magVar && roles.magVar.varSign ? roles.magVar.varSign : -1;
     trueHdg = new Float64Array(n);
-    for (let i = 0; i < n; i++) trueHdg[i] = Number.isFinite(hdg[i]) ? wrap360(hdg[i] - (mv && Number.isFinite(mv[i]) ? mv[i] : 0)) : NaN;
+    for (let i = 0; i < n; i++) trueHdg[i] = Number.isFinite(hdg[i]) ? wrap360(hdg[i] + sign * (mv && Number.isFinite(mv[i]) ? mv[i] : 0)) : NaN;
     addDerived('true_hdg', 'True heading', '°', trueHdg);
   }
 
@@ -194,7 +216,7 @@ export function analyze(log) {
     addDerived('egt_spread', 'EGT spread (hottest − coolest)', '°F', sp);
   }
   const fl = R('fuelL'), fr = R('fuelR');
-  if (fl && fr) addDerived('fuel_total', 'Fuel total (L + R)', 'gal', fl.map((v, i) => v + fr[i]));
+  if (fl && fr) addDerived('fuel_total', 'Fuel total (both tanks)', 'gal', fl.map((v, i) => v + fr[i]));
   const ff = R('ff');
   let fuelUsed = null;
   if (ff) {
@@ -225,8 +247,11 @@ export function analyze(log) {
   const ias = R('ias');
   const spd = gs ? movingMean(gs, 2) : ias ? movingMean(ias, 2) : null;
   const airborne = new Uint8Array(n);
-  if (spd) {
-    for (let i = 0; i < n; i++) airborne[i] = spd[i] >= 45 ? 1 : 0;
+  if (onGroundCol || spd) {
+    for (let i = 0; i < n; i++) {
+      const g = onGroundCol ? onGroundCol.data[i] : '';
+      airborne[i] = /^(false|0|no)$/i.test(g) ? 1 : /^(true|1|yes)$/i.test(g) ? 0 : spd && spd[i] >= 45 ? 1 : 0;
+    }
     // close small gaps, drop short blips
     const runs = (val) => { const r = []; let s = -1; for (let i = 0; i <= n; i++) { const v = i < n && airborne[i] === val; if (v && s < 0) s = i; if (!v && s >= 0) { r.push([s, i]); s = -1; } } return r; };
     for (const [a, b] of runs(0)) if (a > 0 && b < n && t[b - 1] - t[a] < 10) for (let i = a; i < b; i++) airborne[i] = 1;
@@ -292,6 +317,18 @@ export function analyze(log) {
       const v = c.data[i];
       if (v && v !== prev) ev(i, `${/terrain/i.test(c.label) ? 'Terrain' : 'CAS'}: ${v}`, 'alert');
       prev = v;
+    }
+  }
+  const apCol = textCols.find((c) => /^autopilot state$/i.test(c.label));
+  if (apCol) {
+    const why = textCols.find((c) => /disengage reason/i.test(c.label));
+    let on = false;
+    for (let i = 0; i < n; i++) {
+      const v = apCol.data[i];
+      const now = /^AP\b/.test(v);
+      if (now && !on) ev(i, 'Autopilot engaged', 'config');
+      if (!now && on) ev(i, 'Autopilot disengaged', 'config', why && why.data[i] ? why.data[i] : '');
+      on = now;
     }
   }
   events.sort((a, b) => a.t - b.t);
@@ -459,7 +496,7 @@ export function analyze(log) {
   chart(fltS, 'g', 'Load factor', [roles.normG]);
   chart(fltS, 'latg', 'Lateral acceleration (slip)', [roles.latG]);
   chart(fltS, 'aoa', 'Angle of attack', [roles.aoa, roles.aoaCp].filter(Boolean));
-  chart(fltS, 'hdg', 'True heading vs ground track', [D('true_hdg'), roles.trk].filter(Boolean));
+  chart(fltS, 'hdg', 'True heading vs ground track', [roles.trueHdgCol || D('true_hdg'), roles.trk].filter(Boolean));
   chart(fltS, 'tailwind', 'Wind component along track', [D('tailwind')].filter(Boolean));
   chart(fltS, 'wind', 'Wind speed', [roles.windSpd]);
   chart(fltS, 'winddir', 'Wind direction (true, from)', [roles.windDir]);
@@ -468,10 +505,31 @@ export function analyze(log) {
   chart(fltS, 'flaps', 'Flaps', [roles.flaps]);
   chart(fltS, 'trim', 'Trim', [roles.elevTrim, roles.ailTrim].filter(Boolean));
 
+  const L = (re) => numCols.find((c) => re.test(c.label)) || null;
+  const ap = sec('autopilot', 'Autopilot', 'What the autopilot / flight director asked for versus what the aircraft did.');
+  chart(ap, 'ap_roll', 'Roll: actual vs AP & FD command', [roles.roll, L(/^AP Roll Command$/i), L(/^FD Roll Command$/i)].filter(Boolean), { wide: true, height: 260 });
+  chart(ap, 'ap_pitch', 'Pitch: actual vs AP & FD command', [roles.pitch, L(/^AP Pitch Command$/i), L(/^FD Pitch Command$/i)].filter(Boolean));
+  chart(ap, 'ap_vs', 'Vertical speed vs commanded', [roles.vs, L(/^AP Vertical Speed Command$/i), L(/^Selected Vertical Speed$/i)].filter(Boolean));
+  chart(ap, 'ap_alt', 'Altitude vs selected / target altitude', [fusedCol, L(/^Selected Altitude$/i), L(/^AP Altitude Command$/i), L(/^FD Target Altitude$/i)].filter(Boolean), { wide: true });
+  chart(ap, 'ap_hdg', 'Heading vs selected heading', [hdg ? roles.hdg : null, L(/^Selected Heading$/i)].filter(Boolean));
+  chart(ap, 'ap_torque', 'Servo torque', numCols.filter((c) => /servo torque$/i.test(c.label)));
+  if (ap.charts.length && ap.charts.every((c) => c.series.length < 2)) ap.charts.length = 0; // nothing autopilot-specific
+
+  const sen = sec('sensors', 'Sensor cross-check', 'Displayed values against the individual AHRS / ADC units, and their deviation monitors.');
+  chart(sen, 'sen_pitch', 'Pitch: displayed vs AHRS 1', [roles.pitch, L(/^AHRS1 Pitch$/i)].filter(Boolean));
+  chart(sen, 'sen_roll', 'Roll: displayed vs AHRS 1', [roles.roll, L(/^AHRS1 Roll$/i)].filter(Boolean));
+  chart(sen, 'sen_hdg', 'Magnetic heading: displayed vs AHRS 1', [hdg ? roles.hdg : null, L(/^AHRS1 Magnetic Heading$/i)].filter(Boolean));
+  chart(sen, 'sen_acc', 'AHRS 1 accelerations', numCols.filter((c) => /^AHRS1 [XYZ] Acceleration$/i.test(c.label)));
+  chart(sen, 'sen_alt', 'Baro altitude: displayed vs ADC 1', [roles.baroAlt, L(/^ADC1 Baro Altitude$/i), roles.pressAlt, L(/^ADC1 Pressure Altitude$/i)].filter(Boolean));
+  chart(sen, 'sen_ias', 'Airspeed: displayed vs ADC 1', [roles.ias, L(/^ADC1 Indicated Airspeed$/i), roles.tas, L(/^ADC1 True Airspeed$/i)].filter(Boolean));
+  chart(sen, 'sen_vs', 'Vertical speed: displayed vs ADC 1', [roles.vs, L(/^ADC1 Vertical Speed$/i)].filter(Boolean));
+  chart(sen, 'sen_dev', 'AHRS deviation monitors', numCols.filter((c) => /AHRS Deviation$|^AHRS1 Deviation$/i.test(c.label)));
+  if (!numCols.some((c) => /^(AHRS|ADC|SFD)\d/i.test(c.label))) sen.charts.length = 0;
+
   const sys = sec('systems', 'Fuel & electrical', 'Fuel state and the electrical system.');
   chart(sys, 'fuelq', 'Fuel quantity', [roles.fuelL, roles.fuelR, D('fuel_total')].filter(Boolean));
   chart(sys, 'fuelused', 'Fuel used', [D('fuel_used')].filter(Boolean));
-  chart(sys, 'volts', 'Bus voltage', [roles.volts]);
+  chart(sys, 'volts', 'Bus voltage', [roles.volts, roles.volts2].filter(Boolean));
   chart(sys, 'amps', 'Current', [roles.altAmps, roles.battAmps].filter(Boolean));
 
   const nav = sec('nav', 'Navigation & GPS', 'Course guidance and GPS quality.');
@@ -482,7 +540,7 @@ export function analyze(log) {
   // Everything else that varies
   const other = sec('other', 'Other recorded data', 'Remaining channels in the file that change over time.');
   const skip = new Set([roles.lat, roles.lon, roles.tow, roles.velE, roles.velN, roles.velU, roles.hdg, roles.magVar, D('cht_hot_cyl')].filter(Boolean));
-  for (const c of numCols) if (!used.has(c) && !skip.has(c) && usable(c)) chart(other, c.key, c.label, [c]);
+  for (const c of numCols) if (!used.has(c) && !skip.has(c) && !c.counter && c.role !== 'sysTime' && usable(c)) chart(other, c.key, c.label, [c]);
   for (let k = sections.length - 1; k >= 0; k--) if (!sections[k].charts.length) sections.splice(k, 1);
 
   const stateCols = textCols.filter((c) => {
@@ -492,6 +550,6 @@ export function analyze(log) {
 
   return {
     roles, derived, allNum, fusedCol, vsSmooth, airborne, takeoff, landing, engStart, engStop,
-    events, climbs, descents, cruises: cruiseSegs, stats, cylinders, att, alts, gpsGlitch, sections, constants, empties, stateCols,
+    events, climbs, descents, cruises: cruiseSegs, stats, geoid, cylinders, att, alts, gpsGlitch, sections, constants, empties, stateCols,
   };
 }

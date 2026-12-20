@@ -215,20 +215,32 @@ function build(log, A) {
 
 function buildHeader(app) {
   const { log, A } = app;
-  const dep = (log.fileName.match(/_([A-Z0-9]{3,4})\.csv$/i) || [])[1];
-  const navId = log.cols.find((c) => /^nav identifier$/i.test(c.label));
-  let dest = null;
-  if (navId) for (let i = log.n - 1; i >= 0; i--) if (navId.data[i]) { dest = navId.data[i]; break; }
+  const firstVal = (c) => (c ? c.data.find((v) => v) : null);
+  const lastVal = (c) => { if (!c) return null; for (let i = log.n - 1; i >= 0; i--) if (c.data[i]) return c.data[i]; return null; };
+  const textCol = (re) => log.cols.find((c) => c.kind === 'text' && re.test(c.label));
+  const glide = textCol(/^best glide airport$/i);
+  // departure: Garmin G3X file names end in the nearest airport at log start; the flight-log
+  // export has a best-glide airport channel, which is the field you're sitting on before takeoff
+  const dep = (log.fileName.match(/_([A-Z0-9]{3,4})\.csv$/i) || [])[1] || firstVal(glide);
+  const dest = lastVal(textCol(/^nav identifier$/i)) || lastVal(glide);
   const date = new Date(log.t0 * 1000);
   const dateStr = log.hasClock ? date.toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' }) : '';
   const route = dep || dest ? `${dep || '—'} → ${dest || '—'}` : '';
+  const m = log.meta;
+  const ident = m.aircraft_ident || m.aircraftIdent || lastVal(textCol(/^aircraft ident$/i));
+  const product = m.product || (log.format === 'garmin-flight' ? 'Garmin flight log' : '');
+  const hobbs = m.hobbsOut && m.hobbsIn ? `Hobbs ${m.hobbsOut} → ${m.hobbsIn}` : '';
+  const tach = m.tach1Out && m.tach1In ? `Tach ${m.tach1Out} → ${m.tach1In}` : '';
+  const cyl = A.roles.cht.length ? `${A.roles.cht.length} cyl` : '';
   $('#flightInfo').replaceChildren(
-    el('span', { class: 'ident' }, log.meta.aircraft_ident || 'Flight log'),
-    log.meta.product ? el('span', { class: 'meta' }, log.meta.product) : null,
+    el('span', { class: 'ident' }, ident || 'Flight log'),
+    product ? el('span', { class: 'meta' }, product) : null,
+    cyl ? el('span', { class: 'meta' }, cyl) : null,
     dateStr ? el('span', { class: 'meta' }, dateStr) : null,
     log.hasClock ? el('span', { class: 'meta' }, `${fmtClock(log.t0)}–${fmtClock(log.t0 + app.duration)} local`) : null,
-    route ? el('span', { class: 'meta route', title: 'Departure from the log file name (nearest airport at log start) → last active nav waypoint' }, route) : null,
-    el('span', { class: 'meta file' }, log.fileName),
+    route ? el('span', { class: 'meta route', title: 'Departure: airport in the file name, or the best-glide airport before takeoff → last active nav waypoint / best-glide airport' }, route) : null,
+    hobbs || tach ? el('span', { class: 'meta' }, [hobbs, tach].filter(Boolean).join(' · ')) : null,
+    el('span', { class: 'meta file', title: log.fileName }, log.fileName),
   );
 }
 
@@ -281,7 +293,9 @@ function chartSection(app, charts, body, sec) {
   body.append(grid);
   for (const ch of sec.charts) {
     const sub = ch.id === 'cht' ? 'All cylinders overlaid. Drag across any chart to zoom (all charts follow), double-click to reset, click to move the playhead. Click a legend entry to hide a cylinder.'
-      : ch.id === 'alt' ? 'The blend uses baro altitude for shape (immune to GPS dropouts in manoeuvres) aligned to GPS for level.' : null;
+      : ch.id === 'alt' ? (Number.isFinite(app.A.geoid)
+        ? `GPS altitude in this file is height above the WGS84 ellipsoid. The blend shifts it to sea level by ${fmt(app.A.geoid)} ft (measured on the ground) and uses baro altitude for shape, so it shows true altitude — below indicated in cold air, above it in warm air.`
+        : 'The blend uses baro altitude for shape (immune to GPS dropouts in manoeuvres) aligned to GPS for level.') : null;
     charts.card(grid, { ...ch, sub, anchor: 'chart-' + ch.id });
   }
 }

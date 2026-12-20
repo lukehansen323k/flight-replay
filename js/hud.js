@@ -38,7 +38,7 @@ export class Hud {
     this.egtBars = bars(egt, Math.min(el_, 300), eh, 'egt');
     const eb = (label, col, unit, d = 0) => col ? Object.assign(box(label, unit), { __col: col, __d: d }) : null;
     this.engBoxes = [eb('RPM', R.rpm, ''), eb('MAP', R.map, 'inHg', 1), eb('FF', R.ff, 'gph', 1), eb('PWR', R.pwr, '%'),
-      eb('OIL', R.oilT, '°F'), eb('OIL', R.oilP, 'psi'), eb('FUEL L', R.fuelL, 'gal'), eb('FUEL R', R.fuelR, 'gal')].filter(Boolean);
+      eb('OIL', R.oilT, '°F'), eb('OIL', R.oilP, 'psi'), eb(R.fuelL && /1$/.test(R.fuelL.label) ? 'FUEL 1' : 'FUEL L', R.fuelL, 'gal'), eb(R.fuelR && /2$/.test(R.fuelR.label) ? 'FUEL 2' : 'FUEL R', R.fuelR, 'gal')].filter(Boolean);
     this.right = el('div', { class: 'hud hud-right' },
       this.chtBars.length ? el('div', { class: 'bargroup cht' }, el('div', { class: 'bg-title' }, 'CHT °F'), el('div', { class: 'bars' }, ...this.chtBars)) : null,
       this.egtBars.length ? el('div', { class: 'bargroup egt' }, el('div', { class: 'bg-title' }, 'EGT °F'), el('div', { class: 'bars' }, ...this.egtBars)) : null,

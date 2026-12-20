@@ -1,5 +1,7 @@
 // Flight-log CSV parser. Handles Garmin G3X / G1000-style exports (metadata line(s)
-// beginning with '#', one or two header rows) and plain single-header CSVs.
+// beginning with '#', one or two header rows), the Garmin "flight log" export
+// ('#key=value' metadata, '#unit' row, camelCase headers) and plain single-header CSVs.
+import { isCamelHeader, mapGarminFlight, WORD_UNITS } from './formats.js';
 
 const NUM_RE = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
 
@@ -44,7 +46,15 @@ function normUnit(u) {
     'deg F': '°F', 'deg C': '°C', 'deg': '°', 'inch Hg': 'inHg', 'ft/min': 'fpm', 'gal/hour': 'gph',
     'm/sec': 'm/s', 'hh:mm:ss': '', 'yyyy-mm-dd': '', 'hh:mm': '', 'discrete': '', '%': '%', 'G': 'G',
   };
-  return Object.prototype.hasOwnProperty.call(map, u) ? map[u] : u;
+  if (Object.prototype.hasOwnProperty.call(map, u)) return map[u];
+  if (Object.prototype.hasOwnProperty.call(WORD_UNITS, u)) return WORD_UNITS[u];
+  return u;
+}
+
+function isMetaLine(line) {
+  if (/=\s*"/.test(line)) return true;
+  const f = line.replace(/^#/, '').split(',').map((x) => x.trim()).filter(Boolean);
+  return f.length > 0 && f.filter((x) => /^[A-Za-z_][A-Za-z0-9_]*\s*=/.test(x)).length / f.length > 0.6;
 }
 
 function slug(s) {
@@ -54,9 +64,9 @@ function slug(s) {
 function parseMeta(lines) {
   const meta = {};
   for (const l of lines) {
-    const re = /([A-Za-z0-9_]+)\s*=\s*"([^"]*)"/g;
+    const re = /([A-Za-z0-9_]+)\s*=\s*(?:"([^"]*)"|([^,"]*))/g;
     let m;
-    while ((m = re.exec(l))) meta[m[1]] = m[2];
+    while ((m = re.exec(l))) meta[m[1]] = (m[2] != null ? m[2] : m[3] || '').trim();
   }
   return meta;
 }
@@ -103,7 +113,7 @@ export function parseLog(text, fileName = 'log.csv') {
     const line = rawLines[i];
     if (!line.trim()) continue;
     if (line.startsWith('#')) {
-      if (/=\s*"/.test(line)) metaLines.push(line);
+      if (isMetaLine(line)) metaLines.push(line);
       else hashHeader.push(splitCSVLine(line.replace(/^#/, '')));
       continue;
     }
@@ -119,6 +129,7 @@ export function parseLog(text, fileName = 'log.csv') {
   const H2 = headers[1] || [];
   const unitRow = hashHeader.length ? hashHeader[hashHeader.length - 1] : null;
   const ncol = Math.max(H1.length, H2.length);
+  const camel = isCamelHeader(H1);
 
   // Read data rows
   const rows = [];
@@ -135,10 +146,18 @@ export function parseLog(text, fileName = 'log.csv') {
   const used = new Set();
   const cols = [];
   for (let c = 0; c < ncol; c++) {
-    let { label, unit } = splitLabelUnit(H1[c]);
-    const short = (H2[c] || '').trim();
-    if (!label) label = short || `Column ${c + 1}`;
-    if (!unit && unitRow && unitRow[c]) unit = normUnit(unitRow[c].trim());
+    let label, unit, short, hint = {};
+    if (camel) {
+      short = (H1[c] || '').trim();
+      hint = short ? mapGarminFlight(short) : {};
+      label = hint.label || `Column ${c + 1}`;
+      unit = hint.unit != null ? hint.unit : unitRow && unitRow[c] ? normUnit(unitRow[c].trim()) : '';
+    } else {
+      ({ label, unit } = splitLabelUnit(H1[c]));
+      short = (H2[c] || '').trim();
+      if (!label) label = short || `Column ${c + 1}`;
+      if (!unit && unitRow && unitRow[c]) unit = normUnit(unitRow[c].trim());
+    }
     let key = slug(label);
     while (used.has(key)) key += '_';
     used.add(key);
@@ -151,23 +170,29 @@ export function parseLog(text, fileName = 'log.csv') {
       if (NUM_RE.test(s)) numCount++;
     }
     const col = { key, label, short, unit, index: c, filled };
-    const isTimeLike = /date|time \(hh|^time$|lcl time|utc time|utc ?off/i.test(label + ' ' + short) && !/time of week/i.test(label);
+    if (hint.role) col.role = hint.role;
+    if (hint.ellipsoidal) col.ellipsoidal = true;
+    if (hint.varSign) col.varSign = hint.varSign;
+    if (hint.counter) col.counter = true;
+    const isTimeLike = /date|time \(hh|^time$|lcl time|utc time|utc ?off|timestamp/i.test(label + ' ' + short) && !/time of week|system time/i.test(label);
     if (filled && numCount / filled >= 0.8 && !isTimeLike) {
       const d = new Float64Array(n);
       for (let r = 0; r < n; r++) {
         const s = (rows[r][c] || '').trim();
         d[r] = s && NUM_RE.test(s) ? parseFloat(s) : NaN;
       }
+      if (hint.transform) for (let r = 0; r < n; r++) d[r] = hint.transform(d[r]);
       col.kind = 'num';
       col.data = d;
       // keep the file's own precision for display
       let dec = 0;
-      for (let r = 0, seen = 0; r < n && seen < 300; r++) {
+      for (let r = 0, seen = 0; r < n && seen < 1500; r += 1 + (n > 3000 ? 2 : 0)) {
         const s = (rows[r][c] || '').trim();
         if (!s) continue;
         seen++;
         const k = s.indexOf('.');
-        if (k >= 0) dec = Math.max(dec, s.length - k - 1);
+        // count meaningful decimals only ("77.00" → 0, "39.6321182" → 7)
+        if (k >= 0) dec = Math.max(dec, s.replace(/0+$/, '').length - k - 1);
       }
       col.decimals = Math.min(7, dec);
     } else {
@@ -185,6 +210,7 @@ export function parseLog(text, fileName = 'log.csv') {
   const utcCol = find(/^utc time/i);
   const offCol = find(/^utc ?(offset|ofst)/i);
   const towCol = find(/time of week/i);
+  const sysCol = cols.find((c) => c.role === 'sysTime' && c.kind === 'num');
 
   // Wall-clock (log-local) seconds, expressed as a UTC epoch so formatting with UTC shows local time.
   const clk = new Float64Array(n).fill(NaN);
@@ -218,7 +244,8 @@ export function parseLog(text, fileName = 'log.csv') {
   // is smooth but jumps when the GPS source changes. Use TOW steps where they agree
   // with the clock, otherwise the nominal interval, and keep real gaps.
   const haveClock = clk.some(Number.isFinite);
-  const tow = towCol && towCol.kind === 'num' ? towCol.data : null;
+  // a millisecond system clock (Garmin flight-log export) is the cleanest step source
+  const tow = sysCol ? sysCol.data.map((v) => v / 1000) : towCol && towCol.kind === 'num' ? towCol.data : null;
   const dcs = [];
   for (let r = 1; r < n; r++) dcs.push(clk[r] - clk[r - 1]);
   let nominal = median(dcs.filter((d) => d > 0 && d < 10));
@@ -271,5 +298,6 @@ export function parseLog(text, fileName = 'log.csv') {
     utcOffset, // seconds; UTC = local - utcOffset
     nominal,
     hasClock: haveClock,
+    format: camel ? 'garmin-flight' : 'csv',
   };
 }
