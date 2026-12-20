@@ -232,7 +232,7 @@ function buildHeader(app) {
   const hobbs = m.hobbsOut && m.hobbsIn ? `Hobbs ${m.hobbsOut} → ${m.hobbsIn}` : '';
   const tach = m.tach1Out && m.tach1In ? `Tach ${m.tach1Out} → ${m.tach1In}` : '';
   const cyl = A.roles.cht.length ? `${A.roles.cht.length} cyl` : '';
-  $('#flightInfo').replaceChildren(
+  $('#flightInfo').replaceChildren(...[
     el('span', { class: 'ident' }, ident || 'Flight log'),
     product ? el('span', { class: 'meta' }, product) : null,
     cyl ? el('span', { class: 'meta' }, cyl) : null,
@@ -241,7 +241,7 @@ function buildHeader(app) {
     route ? el('span', { class: 'meta route', title: 'Departure: airport in the file name, or the best-glide airport before takeoff → last active nav waypoint / best-glide airport' }, route) : null,
     hobbs || tach ? el('span', { class: 'meta' }, [hobbs, tach].filter(Boolean).join(' · ')) : null,
     el('span', { class: 'meta file', title: log.fileName }, log.fileName),
-  );
+  ].filter(Boolean));
 }
 
 function tile(app, label, value, sub, ev) {
